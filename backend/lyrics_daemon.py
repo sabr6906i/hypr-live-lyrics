@@ -141,11 +141,57 @@ def clean_title_with_ollama(title: str, artist: str) -> tuple[str, str]:
     return cleaned_title or title, artist
 
 
+_DEV_CONS = {
+    "क":"k","ख":"kh","ग":"g","घ":"gh","ङ":"ng","च":"ch","छ":"chh","ज":"j","झ":"jh","ञ":"ny",
+    "ट":"t","ठ":"th","ड":"d","ढ":"dh","ण":"n","त":"t","थ":"th","द":"d","ध":"dh","न":"n",
+    "प":"p","फ":"ph","ब":"b","भ":"bh","म":"m","य":"y","र":"r","ल":"l","व":"v",
+    "श":"sh","ष":"sh","स":"s","ह":"h","क़":"q","ख़":"kh","ग़":"gh","ज़":"z","ड़":"r","ढ़":"rh","फ़":"f",
+}
+_DEV_VOWEL = {
+    "अ":"a","आ":"aa","इ":"i","ई":"ee","उ":"u","ऊ":"oo","ऋ":"ri","ए":"e","ऐ":"ai","ओ":"o","औ":"au",
+}
+_DEV_MATRA = {
+    "ा":"aa","ि":"i","ी":"ee","ु":"u","ू":"oo","ृ":"ri","े":"e","ै":"ai","ो":"o","ौ":"au","ं":"n","ँ":"n","ः":"h",
+}
+
+
+def _devanagari_to_roman(text: str) -> str:
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        # Handle nukta (e.g. फ + ़ -> फ़)
+        if i + 1 < n and text[i + 1] == "\u093c" and (ch + "\u093c") in _DEV_CONS:
+            ch = ch + "\u093c"
+            i += 1
+        if ch in _DEV_CONS:
+            out.append(_DEV_CONS[ch])
+            nxt = text[i + 1] if i + 1 < n else ""
+            if nxt == "\u094d":  # halant
+                i += 1
+            elif nxt in _DEV_MATRA:
+                pass
+            elif nxt == "" or not ("\u0900" <= nxt <= "\u097f"):
+                pass  # word-final schwa deletion
+            else:
+                out.append("a")
+        elif ch in _DEV_VOWEL:
+            out.append(_DEV_VOWEL[ch])
+        elif ch in _DEV_MATRA:
+            out.append(_DEV_MATRA[ch])
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def romanize_line(text: str) -> str:
     if not any(ord(c) > 127 for c in text):
         return text
-    # Keep musical notes intact; transliterate non-Latin scripts into English/Latin script
-    out = anyascii(text)
+    if any("\u0900" <= c <= "\u097f" for c in text):
+        text = _devanagari_to_roman(text)
+    out = anyascii(text) if any(ord(c) > 127 for c in text) else text
     return re.sub(r"\s+", " ", out).strip() or text
 
 
@@ -177,9 +223,37 @@ def _plain_to_timed(plain_text: str, duration_sec: float = 210.0) -> list[tuple[
     return [(5000 + i * step_ms, ln) for i, ln in enumerate(raw_lines)]
 
 
+def _script_score(text: str) -> int:
+    if not any(ord(c) > 127 for c in text):
+        return 3  # Already Latin/English
+    if any("\u0900" <= c <= "\u0a7f" for c in text):
+        return 2  # Devanagari / Gurmukhi (explicit vowels)
+    return 1      # Urdu/Arabic/other
+
+
+def _artist_matches(cand_artist: str, primary: str, full: str) -> bool:
+    if not primary:
+        return True
+    c, p, f = cand_artist.lower(), primary.lower(), full.lower()
+    return p in c or c in p or c in f
+
+
 def fetch_synced_lyrics(title: str, artist: str) -> list[tuple[int, str]]:
     primary = _primary_artist(artist)
-    plain_fallback: Optional[tuple[str, float]] = None
+    best_synced: Optional[tuple[int, str]] = None
+    best_plain: Optional[tuple[int, str, float]] = None
+
+    def consider_synced(raw: str) -> None:
+        nonlocal best_synced
+        sc = _script_score(raw)
+        if best_synced is None or sc > best_synced[0]:
+            best_synced = (sc, raw)
+
+    def consider_plain(raw: str, dur: float) -> None:
+        nonlocal best_plain
+        sc = _script_score(raw)
+        if best_plain is None or sc > best_plain[0]:
+            best_plain = (sc, raw, dur)
 
     for t, a in [(title, artist), (title, primary)]:
         try:
@@ -191,9 +265,9 @@ def fetch_synced_lyrics(title: str, artist: str) -> list[tuple[int, str]]:
             if r.ok:
                 data = r.json()
                 if data.get("syncedLyrics"):
-                    return parse_lrc(data["syncedLyrics"])
-                if data.get("plainLyrics") and not plain_fallback:
-                    plain_fallback = (data["plainLyrics"], float(data.get("duration") or 210))
+                    consider_synced(data["syncedLyrics"])
+                elif data.get("plainLyrics"):
+                    consider_plain(data["plainLyrics"], float(data.get("duration") or 210))
         except Exception:
             pass
 
@@ -202,12 +276,19 @@ def fetch_synced_lyrics(title: str, artist: str) -> list[tuple[int, str]]:
             r = requests.get("https://lrclib.net/api/search", params={"q": q}, timeout=8)
             if r.ok:
                 for item in r.json():
+                    if not _artist_matches(item.get("artistName", ""), primary, artist):
+                        continue
                     if item.get("syncedLyrics"):
-                        return parse_lrc(item["syncedLyrics"])
-                    if item.get("plainLyrics") and not plain_fallback:
-                        plain_fallback = (item["plainLyrics"], float(item.get("duration") or 210))
+                        consider_synced(item["syncedLyrics"])
+                    elif item.get("plainLyrics"):
+                        consider_plain(item["plainLyrics"], float(item.get("duration") or 210))
         except Exception:
             pass
+        if best_synced and best_synced[0] >= 2:
+            break
+
+    if best_synced:
+        return parse_lrc(best_synced[1])
 
     # Multi-provider fallback (Musixmatch, NetEase, Megalobiz, etc.)
     try:
@@ -217,15 +298,15 @@ def fetch_synced_lyrics(title: str, artist: str) -> list[tuple[int, str]]:
             parsed = parse_lrc(lrc)
             if parsed:
                 return parsed
-        if not plain_fallback:
+        if not best_plain:
             plain = syncedlyrics.search(f"{title} {primary}".strip(), plain_only=True)
             if plain:
-                plain_fallback = (plain, 210.0)
+                consider_plain(plain, 210.0)
     except Exception:
         pass
 
-    if plain_fallback:
-        return _plain_to_timed(plain_fallback[0], plain_fallback[1])
+    if best_plain:
+        return _plain_to_timed(best_plain[1], best_plain[2])
     return []
 
 
