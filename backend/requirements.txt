@@ -1,0 +1,4 @@
+shazamio
+requests
+syncedlyrics
+anyascii
