@@ -33,6 +33,7 @@ Copy `quickshell/LiveLyricsWidget.qml` into your Quickshell widgets directory (e
 | Toggle On / Off | `SUPER + ALT + L` | `qs ipc call liveLyrics toggle` |
 | Resync (4s audio) | `SUPER + SHIFT + ALT + L` | `qs ipc call liveLyrics resync` |
 | Toggle Focus / Scroll Format | `SUPER + ALT + Y` (or click widget) | `qs ipc call liveLyrics toggleFormat` |
+| Toggle Always-on-Top Overlay / Wallpaper | `SUPER + ALT + O` | `qs ipc call liveLyrics toggleOverlay` |
 | Nudge Timing `-0.5s` / `+0.5s` | `SUPER + ALT + ,` / `.` | `offsetMinus` / `offsetPlus` |
 
 ## License

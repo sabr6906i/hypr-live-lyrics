@@ -23,7 +23,13 @@ LRC_LINE_RE = re.compile(r"\[(\d{2}):(\d{2})\.(\d{2,3})\](.*)")
 
 
 def emit(payload: dict) -> None:
-    print(json.dumps(payload, ensure_ascii=False), flush=True)
+    line = json.dumps(payload, ensure_ascii=False)
+    print(line, flush=True)
+    try:
+        with open("/tmp/livelyrics.log", "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {line}\n")
+    except Exception:
+        pass
 
 
 def get_monitor_source() -> str:
@@ -223,6 +229,21 @@ def fetch_synced_lyrics(title: str, artist: str) -> list[tuple[int, str]]:
     return []
 
 
+def get_mpris_metadata() -> Optional[dict]:
+    try:
+        status = subprocess.check_output(["playerctl", "status"], text=True, timeout=1).strip()
+        if status != "Playing":
+            return None
+        title = subprocess.check_output(["playerctl", "metadata", "title"], text=True, timeout=1).strip()
+        artist = subprocess.check_output(["playerctl", "metadata", "artist"], text=True, timeout=1).strip()
+        pos_s = float(subprocess.check_output(["playerctl", "position"], text=True, timeout=1).strip())
+        if title:
+            return {"title": title, "artist": artist, "offset_ms": int(pos_s * 1000), "source": "mpris"}
+    except Exception:
+        pass
+    return None
+
+
 def get_mpris_position_ms(expected_title: str) -> Optional[int]:
     try:
         status = subprocess.check_output(["playerctl", "status"], text=True, timeout=1).strip()
@@ -290,6 +311,8 @@ def run_daemon() -> None:
                 info = detect_via_gemini(wav_path, gem_key)
             if not info:
                 info = asyncio.run(detect_via_shazam(wav_path))
+            if not info:
+                info = get_mpris_metadata()
             if os.path.exists(wav_path):
                 os.unlink(wav_path)
 
@@ -308,13 +331,24 @@ def run_daemon() -> None:
             anchor_time = t0 + 4.0
             anchor_pos_ms = info.get("offset_ms", 0)
             last_sync_time = time.monotonic()
-            last_idx = -2
+
+            mpris_ms = get_mpris_position_ms(song_title)
+            init_pos_ms = mpris_ms if mpris_ms is not None else (
+                anchor_pos_ms + int((time.monotonic() - anchor_time) * 1000) + ctrl.user_offset_ms
+            )
+            init_idx = -1
+            for i, (ts, _) in enumerate(lyrics):
+                if ts <= init_pos_ms:
+                    init_idx = i
+                else:
+                    break
+            last_idx = init_idx
             emit({
                 "status": "synced_init",
                 "song": song_title,
                 "artist": song_artist,
                 "lines": [txt for _, txt in lyrics],
-                "currentIndex": -1,
+                "currentIndex": init_idx,
                 "offsetMs": ctrl.user_offset_ms,
             })
 
@@ -324,7 +358,7 @@ def run_daemon() -> None:
                 continue
             mpris_ms = get_mpris_position_ms(song_title)
             if mpris_ms is not None:
-                pos_ms = mpris_ms + ctrl.user_offset_ms
+                pos_ms = mpris_ms
             else:
                 pos_ms = anchor_pos_ms + int((time.monotonic() - anchor_time) * 1000) + ctrl.user_offset_ms
 

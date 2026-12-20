@@ -18,7 +18,7 @@ AbstractBackgroundWidget {
     property var lyricLines: []
     property int currentLineIndex: -1
 
-    readonly property bool activeListening: root.configEntry.enable && root.configEntry.active
+    readonly property bool activeListening: root.configEntry.enable && root.configEntry.active && !(root.configEntry.overlayMode ?? true)
     readonly property bool uniformMode: root.configEntry.uniformMode ?? false
 
     implicitWidth: 600
@@ -27,29 +27,6 @@ AbstractBackgroundWidget {
     onClicked: (mouse) => {
         if (mouse.button === Qt.LeftButton && !root.drag.active) {
             root.configEntry.uniformMode = !root.configEntry.uniformMode;
-        }
-    }
-
-    IpcHandler {
-        target: "liveLyrics"
-        function toggle(): void {
-            root.configEntry.active = !root.configEntry.active;
-        }
-        function toggleFormat(): void {
-            root.configEntry.uniformMode = !root.configEntry.uniformMode;
-        }
-        function resync(): void {
-            if (!root.configEntry.active) {
-                root.configEntry.active = true;
-            } else {
-                daemonProc.write("resync\n");
-            }
-        }
-        function offsetMinus(): void {
-            if (root.activeListening) daemonProc.write("offset:-500\n");
-        }
-        function offsetPlus(): void {
-            if (root.activeListening) daemonProc.write("offset:500\n");
         }
     }
 
@@ -70,6 +47,7 @@ AbstractBackgroundWidget {
                         root.lyricLines = obj.lines || [];
                         root.currentLineIndex = obj.currentIndex !== undefined ? obj.currentIndex : -1;
                         root.statusMessage = "";
+                        Qt.callLater(() => lyricsList.positionViewAtIndex(Math.max(0, root.currentLineIndex), ListView.Center));
                     } else if (obj.status === "synced") {
                         root.currentLineIndex = obj.currentIndex !== undefined ? obj.currentIndex : -1;
                         root.statusMessage = "";
